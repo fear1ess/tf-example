@@ -138,6 +138,17 @@ bash scripts/check.sh
 
 Checks initialize modules, validate Terraform, run eight mocked network tests, and run TFLint against dev/stage/prod inputs and each reusable module. They download the AWS provider and the pinned AWS lint ruleset, requiring access to the Terraform registry and GitHub. They require no AWS credentials and create no real resources. Terraform test plan/apply operations use a mock AWS provider, not the AWS APIs. Review and commit the generated provider lock file with the configuration; CI uses it read-only.
 
+When adding or updating providers or their version constraints, refresh the lock file for both developer and CI platforms:
+
+```sh
+terraform -chdir=terrafform providers lock \
+  -platform=darwin_arm64 \
+  -platform=linux_amd64 \
+  -platform=linux_arm64
+```
+
+Commit the resulting `.terraform.lock.hcl` changes. Platform-specific package hashes let read-only CI initialization and subsequent validation verify the installed provider. Keep CI's `-lockfile=readonly` setting; do not bypass checksum verification to resolve a platform mismatch.
+
 Run linting alone with `bash scripts/lint.sh`. Terraform recommended rules and AWS rules are enabled. Only unused inputs in the unfinished ECS module are temporarily exempt from the unused-declarations rule. The network module and root retain the full recommended rules. TFLint is not a security scanner. Downloaded lint plugins live in ignored `.tools/`.
 
 To format changes:
