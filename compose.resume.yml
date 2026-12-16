@@ -1,0 +1,9 @@
+services:
+  web:
+    volumes:
+      - type: bind
+        source: ${RESUME_HTML:?Set RESUME_HTML to an absolute path in your private .env file}
+        target: /usr/share/nginx/html/index.html
+        read_only: true
+        bind:
+          create_host_path: false

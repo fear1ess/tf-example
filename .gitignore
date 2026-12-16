@@ -1,0 +1,37 @@
+# Terraform working directories and local state
+**/.terraform/*
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.plan
+crash.log
+crash.*.log
+
+# Local inputs and credentials. Keep only explicitly named examples public.
+*.tfvars
+*.tfvars.json
+!*.tfvars.example
+# Reviewed public demo inputs only; local/private inputs remain ignored.
+!/terrafform/envs/dev.tfvars
+!/terrafform/envs/stage.tfvars
+!/terrafform/envs/prod.tfvars
+.env
+.env.*
+*.pem
+*.key
+credentials
+*_override.tf
+*_override.tf.json
+override.tf
+override.tf.json
+.terraformrc
+terraform.rc
+.DS_Store
+.tools/
+
+# Only the reviewed placeholder belongs in the public web content directory.
+/app/public/*
+!/app/public/index.html
+!/app/public/robots.txt
+
+# Deliberately do not ignore .terraform.lock.hcl.

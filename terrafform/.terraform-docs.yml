@@ -1,0 +1,34 @@
+formatter: markdown table
+version: ">= 0.25.1"
+header-from: main.tf
+footer-from: ""
+
+sections:
+  hide:
+    - header
+    - footer
+
+recursive:
+  enabled: true
+  path: modules
+  include-main: true
+
+output:
+  file: README.md
+  mode: inject
+  template: |-
+    <!-- BEGIN_TF_DOCS -->
+    {{ .Content }}
+    <!-- END_TF_DOCS -->
+
+# Never read resource output values or state into public documentation.
+output-values:
+  enabled: false
+
+sort:
+  enabled: true
+  by: name
+
+settings:
+  hide-empty: false
+  lockfile: true
