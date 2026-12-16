@@ -1,0 +1,113 @@
+name: Build, scan, and publish web image
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-image-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  LOCAL_IMAGE: tf-example-web:ci
+
+jobs:
+  build_scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      image_id: ${{ steps.image.outputs.id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Read pinned scanner version
+        id: versions
+        run: echo "trivy=v$(cat .trivy-version)" >> "$GITHUB_OUTPUT"
+      - uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514 # v0.2.6
+        with:
+          version: ${{ steps.versions.outputs.trivy }}
+      - name: Build public sample once
+        run: docker build --pull --platform linux/amd64 -t "$LOCAL_IMAGE" app
+      - name: Smoke-test built image
+        run: bash scripts/check-web.sh --image "$LOCAL_IMAGE"
+      - name: Scan image (block HIGH and CRITICAL)
+        run: bash scripts/scan-image.sh "$LOCAL_IMAGE" "$RUNNER_TEMP/trivy.json"
+      - name: Save vulnerability report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: trivy-report
+          path: ${{ runner.temp }}/trivy.json
+          retention-days: 7
+          if-no-files-found: warn
+      - name: Export the scanned image
+        id: image
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: |
+          echo "id=$(docker image inspect "$LOCAL_IMAGE" --format '{{.Id}}')" >> "$GITHUB_OUTPUT"
+          docker save --output "$RUNNER_TEMP/web-image.tar" "$LOCAL_IMAGE"
+      - name: Transfer scanned image to publish job
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: scanned-web-image
+          path: ${{ runner.temp }}/web-image.tar
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    needs: build_scan
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
+      EXPECTED_IMAGE_ID: ${{ needs.build_scan.outputs.image_id }}
+    steps:
+      - name: Check ECR configuration
+        shell: bash
+        run: |
+          : "${AWS_ROLE_ARN:?Set repository variable AWS_ROLE_ARN}"
+          : "${AWS_REGION:?Set repository variable AWS_REGION}"
+          : "${ECR_REPOSITORY:?Set repository variable ECR_REPOSITORY}"
+          [[ "$AWS_ROLE_ARN" =~ ^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$ ]]
+          [[ "$AWS_REGION" =~ ^[a-z]{2}(-[a-z]+)+-[0-9]+$ ]]
+          [[ "$ECR_REPOSITORY" =~ ^[a-z0-9]+([._/-][a-z0-9]+)*$ ]]
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: scanned-web-image
+          path: ${{ runner.temp }}/scanned-image
+      - name: Load and verify scanned image
+        run: |
+          docker load --input "$RUNNER_TEMP/scanned-image/web-image.tar"
+          test "$(docker image inspect "$LOCAL_IMAGE" --format '{{.Id}}')" = "$EXPECTED_IMAGE_ID"
+      - name: Authenticate to AWS through OIDC
+        uses: aws-actions/configure-aws-credentials@cabfdba3510de1431bac9dba27511d97497fc100 # v5
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          role-session-name: image-publish-${{ github.run_id }}
+          unset-current-credentials: true
+      - name: Log in to private ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2
+      - name: Push scanned image with commit tag
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+        run: |
+          aws ecr describe-repositories --repository-names "$ECR_REPOSITORY" >/dev/null
+          remote_image="${REGISTRY}/${ECR_REPOSITORY}:sha-${GITHUB_SHA}"
+          docker tag "$LOCAL_IMAGE" "$remote_image"
+          docker push "$remote_image"
+          printf 'Published image: %s\n' "$remote_image" >> "$GITHUB_STEP_SUMMARY"
